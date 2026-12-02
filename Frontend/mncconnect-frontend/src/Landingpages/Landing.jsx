@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   Award,
@@ -25,6 +25,20 @@ import {
 } from "lucide-react";
 import Auth from "../Authpage/Auth";
 import { useNavigate } from "react-router-dom";
+import StoryScroll from "../FresherDashboard/Component/StoryScroll"; // path unga folder-ku match pannunga
+
+/* ==========================================================
+   WHAT WAS FIXED (lag + bugs)
+   1. The old Landing kept ALL timers (hero role, persona, mentor carousel,
+      notification) in ONE component, so every 3-6s the whole page, including
+      the big StoryScroll SVG, re-rendered. Now each section owns its own state
+      and is React.memo'd, so a tick only re-renders that one section.
+   2. StoryScroll is memoised and gets stable callbacks (useCallback).
+   3. Mentor carousel: setPointerCapture on pointerdown made the Book/View
+      buttons unclickable with a mouse. Capture now starts only after a real drag.
+   4. Logo link used #top (below the story). It now scrolls to the real top.
+   5. Escape handling is split per section; no global re-render.
+   ========================================================== */
 
 /* ==========================================================
    DATA
@@ -199,7 +213,7 @@ function observeOnce(el, callback) {
           sharedIO.unobserve(entry.target);
         });
       },
-      { threshold: 0.12, rootMargin: "0px 0px -6% 0px" }
+      { threshold: 0.12, rootMargin: "0px 0px -6% 0px" },
     );
   }
 
@@ -216,7 +230,7 @@ function useMediaQuery(query) {
   const [matches, setMatches] = useState(() =>
     typeof window !== "undefined" && window.matchMedia
       ? window.matchMedia(query).matches
-      : false
+      : false,
   );
 
   useEffect(() => {
@@ -243,7 +257,7 @@ function useInView(ref, { threshold = 0.15 } = {}) {
     }
     const io = new IntersectionObserver(
       ([entry]) => setInView(entry.isIntersecting),
-      { threshold }
+      { threshold },
     );
     io.observe(el);
     return () => io.disconnect();
@@ -288,62 +302,38 @@ function useCycle(count, ms, enabled) {
     return () => window.clearInterval(timer);
   }, [count, ms, enabled]);
 
-  const set = (value) => {
+  const set = useCallback((value) => {
     pausedUntil.current = Date.now() + 10000;
     setIndex(value);
-  };
-  const pause = (duration = 6000) => {
+  }, []);
+  const pause = useCallback((duration = 6000) => {
     pausedUntil.current = Date.now() + duration;
-  };
+  }, []);
 
   return [index, set, pause];
 }
 
 /* ==========================================================
-   MAIN PAGE
+   MAIN PAGE  (only owns: navbar, scroll progress, auth modal)
    ========================================================== */
 export default function Landing() {
   const navigate = useNavigate();
-  const isMobile = useMediaQuery("(max-width: 768px)");
-  const reduceMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
 
   const [menuOpen, setMenuOpen] = useState(false);
-  const [videoOpen, setVideoOpen] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [scrolled, setScrolled] = useState(false);
-  const [notifIndex, setNotifIndex] = useState(0);
 
   const progressRef = useRef(null);
-  const heroZoneRef = useRef(null);
-  const personaRef = useRef(null);
-  const featuresRef = useRef(null);
-  const mentorSectionRef = useRef(null);
-  const mentorStageRef = useRef(null);
 
-  const dragStartX = useRef(0);
-  const dragging = useRef(false);
-  const dragMoved = useRef(false);
-  const dragRaf = useRef(0);
+  const openAuth = useCallback(() => {
+    setMenuOpen(false);
+    setShowAuthModal(true);
+  }, []);
 
-  const heroInView = useInView(heroZoneRef, { threshold: 0.1 });
-  const personaVisible = useInView(personaRef, { threshold: 0.2 });
-  const featuresVisible = useInView(featuresRef, { threshold: 0.1 });
-  const mentorVisible = useInView(mentorSectionRef, { threshold: 0.15 });
-
-  const motionOn = !reduceMotion;
-
-  /* everything below auto-cycles while its section is on screen */
-  const [heroRole, setHeroRole] = useCycle(heroRoles.length, 4500, heroInView && motionOn);
-  const [personaIdx, setPersonaIdx] = useCycle(2, 6500, personaVisible && motionOn);
-  const [mentorIndex, setMentorIndex, pauseMentor] = useCycle(
-    mentors.length,
-    isMobile ? 3600 : 3000,
-    mentorVisible && !showAuthModal && !videoOpen && motionOn
+  const goRegister = useCallback(
+    () => navigate("/mentor/register"),
+    [navigate],
   );
-
-  const fresherMode = personaIdx === 0;
-  const activeRole = heroRoles[heroRole];
-  const heroMentor = mentors[activeRole.mentor];
 
   /* ---------- scroll progress + navbar state ---------- */
   useEffect(() => {
@@ -411,73 +401,23 @@ export default function Landing() {
     };
   }, [showAuthModal]);
 
-  /* ---------- Escape closes modals / menu ---------- */
+  /* ---------- Escape closes auth modal / menu ---------- */
   useEffect(() => {
     const onKey = (e) => {
       if (e.key !== "Escape") return;
       setShowAuthModal(false);
-      setVideoOpen(false);
       setMenuOpen(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  /* ---------- rotating notification (only while hero is visible) ---------- */
-  useEffect(() => {
-    if (!heroInView || reduceMotion) return;
-    const timer = window.setInterval(
-      () => setNotifIndex((v) => (v + 1) % notifications.length),
-      3400
-    );
-    return () => window.clearInterval(timer);
-  }, [heroInView, reduceMotion]);
+  const closeAuth = useCallback(() => setShowAuthModal(false), []);
 
-  /* ---------- mentor carousel controls ---------- */
-  const nextMentor = () => setMentorIndex((mentorIndex + 1) % mentors.length);
-  const prevMentor = () =>
-    setMentorIndex((mentorIndex - 1 + mentors.length) % mentors.length);
-
-  const setDrag = (px) => {
-    cancelAnimationFrame(dragRaf.current);
-    dragRaf.current = requestAnimationFrame(() => {
-      mentorStageRef.current?.style.setProperty("--drag", `${px}px`);
-    });
-  };
-
-  const onMentorDown = (event) => {
-    dragging.current = true;
-    dragMoved.current = false;
-    dragStartX.current = event.clientX;
-    pauseMentor(8000);
-    mentorStageRef.current?.setAttribute("data-drag", "1");
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-  };
-
-  const onMentorMove = (event) => {
-    if (!dragging.current) return;
-    const dx = event.clientX - dragStartX.current;
-    if (Math.abs(dx) > 6) dragMoved.current = true;
-    setDrag(Math.max(-160, Math.min(160, dx * 0.6)));
-  };
-
-  const endMentorDrag = (event) => {
-    if (!dragging.current) return;
-    dragging.current = false;
-    const dx = event.clientX - dragStartX.current;
-    mentorStageRef.current?.removeAttribute("data-drag");
-    setDrag(0);
-    if (Math.abs(dx) > 55) (dx < 0 ? nextMentor : prevMentor)();
-  };
-
-  const onMentorKey = (event) => {
-    if (event.key === "ArrowRight") nextMentor();
-    if (event.key === "ArrowLeft") prevMentor();
-  };
-
-  const openAuth = () => {
+  const scrollToTop = (e) => {
+    e.preventDefault();
     setMenuOpen(false);
-    setShowAuthModal(true);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   /* ========================================================== */
@@ -510,7 +450,11 @@ export default function Landing() {
             scrolled ? "h-16" : "h-20"
           }`}
         >
-          <a href="#top" className="flex items-center gap-3">
+          <a
+            href="#story"
+            onClick={scrollToTop}
+            className="flex items-center gap-3"
+          >
             <div className="relative flex h-10 w-10 items-center justify-center rounded-xl border border-indigo-200 bg-gradient-to-br from-indigo-50 to-violet-50 shadow-sm">
               <div className="absolute inset-1 rounded-lg border border-indigo-200/60" />
               <span className="relative font-black text-indigo-600">M</span>
@@ -533,7 +477,11 @@ export default function Landing() {
               ["For Freshers", "section-2"],
               ["For Professionals", "section-4"],
             ].map(([item, id]) => (
-              <a key={item} href={`#${id}`} className="nav-link text-sm font-medium text-slate-700">
+              <a
+                key={item}
+                href={`#${id}`}
+                className="nav-link text-sm font-medium text-slate-700"
+              >
                 {item}
               </a>
             ))}
@@ -568,10 +516,18 @@ export default function Landing() {
         {menuOpen && (
           <div className="menu-drop border-t border-slate-200 bg-white px-6 py-6 md:hidden">
             <div className="flex flex-col gap-5 text-sm font-semibold text-slate-600">
-              <a href="#section-0" onClick={() => setMenuOpen(false)}>MNC Connect</a>
-              <a href="#section-3" onClick={() => setMenuOpen(false)}>How It Works</a>
-              <a href="#section-2" onClick={() => setMenuOpen(false)}>For Freshers</a>
-              <a href="#section-4" onClick={() => setMenuOpen(false)}>For Professionals</a>
+              <a href="#section-0" onClick={() => setMenuOpen(false)}>
+                MNC Connect
+              </a>
+              <a href="#section-3" onClick={() => setMenuOpen(false)}>
+                How It Works
+              </a>
+              <a href="#section-2" onClick={() => setMenuOpen(false)}>
+                For Freshers
+              </a>
+              <a href="#section-4" onClick={() => setMenuOpen(false)}>
+                For Professionals
+              </a>
 
               <div className="flex gap-3 border-t border-slate-100 pt-5">
                 <button
@@ -592,7 +548,168 @@ export default function Landing() {
         )}
       </nav>
 
-      {/* ===================== HERO ===================== */}
+      {/* ===================== STORY + HERO ===================== */}
+      <HeroSection openAuth={openAuth} goRegister={goRegister} />
+
+      {/* ===================== COMPANY MARQUEE ===================== */}
+      <MarqueeStrip />
+
+      <StoryScroll onFind={openAuth} onEarn={goRegister} />
+      {/* ===================== PERSONA ===================== */}
+      <PersonaSection openAuth={openAuth} goRegister={goRegister} />
+
+      {/* ===================== FEATURES ===================== */}
+      <FeaturesSection />
+
+      {/* ===================== MENTOR CAROUSEL ===================== */}
+      <MentorCarousel openAuth={openAuth} paused={showAuthModal} />
+
+      {/* ===================== HOW IT WORKS ===================== */}
+      <HowItWorks />
+
+      {/* Professionals anchor */}
+      <div
+        id="section-4"
+        className="relative z-10 h-0 scroll-mt-24"
+        aria-hidden="true"
+      />
+
+      {/* ===================== FINAL CTA ===================== */}
+      <FinalCta openAuth={openAuth} goRegister={goRegister} />
+
+      {/* ===================== FOOTER ===================== */}
+      <footer className="relative z-10 border-t border-slate-200 bg-slate-50 px-5 py-10 sm:px-8 lg:px-12">
+        <div className="mx-auto flex max-w-[1500px] flex-col gap-7 md:flex-row md:items-center md:justify-between">
+          <div>
+            <div className="text-sm font-black tracking-[.28em]">
+              MNC<span className="text-indigo-600">CONNECTS</span>
+            </div>
+            <div className="mt-2 font-mono text-[7px] tracking-[.3em] text-slate-600">
+              CONNECT • LEARN • EARN • GROW
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-6 text-xs font-medium text-slate-600">
+            <span>Mentors (Employees)</span>
+            <span>Freshers</span>
+            <span>Sessions</span>
+            <span>Privacy</span>
+            <span>© 2026 MNC CONNECTS</span>
+          </div>
+        </div>
+      </footer>
+
+      {/* ===================== AUTH MODAL ===================== */}
+      {showAuthModal && (
+        <div
+          className="modal-fade fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/45 p-4"
+          style={{ overscrollBehavior: "contain" }}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="modal-pop relative flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-[28px] border border-white/80 bg-white shadow-[0_30px_80px_rgba(15,23,42,.22)]"
+            style={{ overscrollBehavior: "contain" }}
+          >
+            <button
+              onClick={closeAuth}
+              aria-label="Close authentication"
+              className="absolute right-4 top-4 z-20 flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white/95 text-slate-400 shadow-sm transition duration-200 hover:text-slate-900"
+            >
+              <X size={18} />
+            </button>
+
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+              <Auth closeModal={closeAuth} isModal={true} />
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ==========================================================
+   SMALL HELPERS
+   ========================================================== */
+
+/* Fade/slide in once when scrolled into view */
+function Reveal({ children, delay = 0, className = "", as: Tag = "div" }) {
+  const ref = useRef(null);
+  const [shown, setShown] = useState(false);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    return observeOnce(el, () => setShown(true));
+  }, []);
+
+  return (
+    <Tag
+      ref={ref}
+      className={`reveal ${shown ? "in" : ""} ${className}`}
+      style={{ transitionDelay: shown ? `${delay}ms` : "0ms" }}
+    >
+      {children}
+    </Tag>
+  );
+}
+
+/* Static depth layer for the hero scene: only a fixed translateZ. */
+function ZLayer({ z = 0, className = "", children }) {
+  return (
+    <div
+      className={`zl pointer-events-none absolute ${className}`}
+      style={{ transform: `translateZ(${z}px)` }}
+    >
+      {children}
+    </div>
+  );
+}
+
+/* ==========================================================
+   HERO  (owns: role cycle, notification, video modal)
+   ========================================================== */
+const HeroSection = memo(function HeroSection({ openAuth, goRegister }) {
+  const reduceMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const motionOn = !reduceMotion;
+
+  const heroZoneRef = useRef(null);
+  const heroInView = useInView(heroZoneRef, { threshold: 0.1 });
+
+  const [heroRole, setHeroRole] = useCycle(
+    heroRoles.length,
+    4500,
+    heroInView && motionOn,
+  );
+  const [notifIndex, setNotifIndex] = useState(0);
+  const [videoOpen, setVideoOpen] = useState(false);
+
+  const activeRole = heroRoles[heroRole];
+  const heroMentor = mentors[activeRole.mentor];
+
+  /* rotating notification (only while hero is visible) */
+  useEffect(() => {
+    if (!heroInView || reduceMotion) return;
+    const timer = window.setInterval(
+      () => setNotifIndex((v) => (v + 1) % notifications.length),
+      3400,
+    );
+    return () => window.clearInterval(timer);
+  }, [heroInView, reduceMotion]);
+
+  /* Escape closes the video */
+  useEffect(() => {
+    if (!videoOpen) return;
+    const onKey = (e) => {
+      if (e.key === "Escape") setVideoOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [videoOpen]);
+
+  return (
+    <>
       <section
         id="top"
         className="relative z-10 px-5 pb-20 pt-28 sm:px-8 lg:px-12 lg:pt-32"
@@ -638,7 +755,11 @@ export default function Landing() {
                 <div className="mb-3 font-mono text-[8px] font-bold tracking-[.25em] text-slate-500">
                   I AM PREPARING FOR
                 </div>
-                <div className="flex flex-wrap gap-2" role="tablist" aria-label="Target role">
+                <div
+                  className="flex flex-wrap gap-2"
+                  role="tablist"
+                  aria-label="Target role"
+                >
                   {heroRoles.map((role, index) => (
                     <button
                       key={role.key}
@@ -668,13 +789,15 @@ export default function Landing() {
                 >
                   <GraduationCap size={18} />
                   Find an Employee
-                  <span className="rounded-md bg-white/15 px-2 py-1 text-[8px]">FRESHERS</span>
+                  <span className="rounded-md bg-white/15 px-2 py-1 text-[8px]">
+                    FRESHERS
+                  </span>
                   <ArrowRight size={16} />
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => navigate("/mentor/register")}
+                  onClick={goRegister}
                   className="btn group flex items-center justify-center gap-3 rounded-xl border border-emerald-200 bg-white px-7 py-4 text-sm font-bold text-slate-700 hover:border-emerald-400"
                 >
                   <CircleDollarSign size={18} className="text-emerald-600" />
@@ -700,23 +823,38 @@ export default function Landing() {
             >
               <div className="hero-tilt anim absolute inset-0">
                 {/* Floor grid plate */}
-                <ZLayer z={-60} className="inset-0 flex items-end justify-center mobile-hide">
+                <ZLayer
+                  z={-60}
+                  className="inset-0 flex items-end justify-center mobile-hide"
+                >
                   <div className="hero-floor" />
                 </ZLayer>
 
                 {/* Rings */}
-                <ZLayer z={-30} className="inset-0 flex items-center justify-center mobile-hide">
+                <ZLayer
+                  z={-30}
+                  className="inset-0 flex items-center justify-center mobile-hide"
+                >
                   <div className="ring-a anim h-[470px] w-[470px] rounded-full border border-indigo-300/40" />
                 </ZLayer>
-                <ZLayer z={-10} className="inset-0 flex items-center justify-center mobile-hide">
+                <ZLayer
+                  z={-10}
+                  className="inset-0 flex items-center justify-center mobile-hide"
+                >
                   <div className="ring-b anim h-[520px] w-[280px] rounded-[50%] border border-violet-300/40" />
                 </ZLayer>
-                <ZLayer z={0} className="inset-0 flex items-center justify-center">
+                <ZLayer
+                  z={0}
+                  className="inset-0 flex items-center justify-center"
+                >
                   <div className="h-[330px] w-[330px] rounded-full border border-slate-200/70 sm:h-[420px] sm:w-[420px]" />
                 </ZLayer>
 
                 {/* Main video window */}
-                <ZLayer z={40} className="inset-0 flex items-center justify-center">
+                <ZLayer
+                  z={40}
+                  className="inset-0 flex items-center justify-center"
+                >
                   <div className="pointer-events-auto w-[min(94%,540px)]">
                     <div className="float-a anim overflow-hidden rounded-[26px] border border-white/90 bg-white shadow-[0_24px_60px_rgba(15,23,42,.14)]">
                       <div className="flex items-center justify-between border-b border-slate-200/80 bg-white px-4 py-3.5 sm:px-5 sm:py-4">
@@ -725,7 +863,9 @@ export default function Landing() {
                             <Video size={15} />
                           </div>
                           <div>
-                            <div className="text-xs font-bold text-slate-800">LIVE MOCK INTERVIEW</div>
+                            <div className="text-xs font-bold text-slate-800">
+                              LIVE MOCK INTERVIEW
+                            </div>
                             <div className="font-mono text-[7px] tracking-[.16em] text-slate-600">
                               SECURE VIDEO ROOM // #MX-28491
                             </div>
@@ -748,18 +888,28 @@ export default function Landing() {
                           />
                         </div>
 
-                        <VideoPerson image={CANDIDATE_IMAGE} name="You" role="Candidate • Final Year" />
+                        <VideoPerson
+                          image={CANDIDATE_IMAGE}
+                          name="You"
+                          role="Candidate • Final Year"
+                        />
 
                         <div className="absolute left-1/2 top-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/30 bg-white/20 text-white">
                           <Zap size={15} />
                         </div>
 
-                        <div className="absolute bottom-3 left-3 flex items-end gap-0.5" aria-hidden="true">
+                        <div
+                          className="absolute bottom-3 left-3 flex items-end gap-0.5"
+                          aria-hidden="true"
+                        >
                           {[3, 6, 10, 5, 8].map((h, i) => (
                             <span
                               key={i}
                               className="eq-bar anim w-1 rounded-full bg-emerald-400"
-                              style={{ height: h, animationDelay: `${i * 0.12}s` }}
+                              style={{
+                                height: h,
+                                animationDelay: `${i * 0.12}s`,
+                              }}
                             />
                           ))}
                         </div>
@@ -772,7 +922,10 @@ export default function Landing() {
                       <div className="flex items-center justify-between bg-white px-4 py-3.5 sm:px-5 sm:py-4">
                         <div className="flex gap-2">
                           {["MUTE", "CAM", "CHAT"].map((label) => (
-                            <span key={label} className="rounded-md bg-slate-50 px-2 py-1 font-mono text-[7px] text-slate-600">
+                            <span
+                              key={label}
+                              className="rounded-md bg-slate-50 px-2 py-1 font-mono text-[7px] text-slate-600"
+                            >
                               {label}
                             </span>
                           ))}
@@ -808,8 +961,12 @@ export default function Landing() {
                           className="h-12 w-12 rounded-xl object-cover"
                         />
                         <div className="min-w-0">
-                          <div className="truncate text-xs font-black text-slate-800">{heroMentor.name}</div>
-                          <div className="mt-0.5 text-[8px] text-slate-600">{heroMentor.role}</div>
+                          <div className="truncate text-xs font-black text-slate-800">
+                            {heroMentor.name}
+                          </div>
+                          <div className="mt-0.5 text-[8px] text-slate-600">
+                            {heroMentor.role}
+                          </div>
                           <div className="mt-1 inline-flex rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[7px] font-bold text-indigo-600">
                             {heroMentor.company}
                           </div>
@@ -818,7 +975,9 @@ export default function Landing() {
                       <div className="mt-3">
                         <div className="mb-1 flex justify-between font-mono text-[7px] text-slate-600">
                           <span>{activeRole.label.toUpperCase()}</span>
-                          <span className="font-bold text-emerald-600">{activeRole.match}% MATCH</span>
+                          <span className="font-bold text-emerald-600">
+                            {activeRole.match}% MATCH
+                          </span>
                         </div>
                         <div className="h-1.5 overflow-hidden rounded-full bg-slate-100">
                           <div
@@ -833,7 +992,10 @@ export default function Landing() {
                 </ZLayer>
 
                 {/* Second profile */}
-                <ZLayer z={70} className="-right-2 bottom-24 hidden sm:-right-3 sm:block">
+                <ZLayer
+                  z={70}
+                  className="-right-2 bottom-24 hidden sm:-right-3 sm:block"
+                >
                   <div className="float-c anim">
                     <MentorFloatCard mentor={mentors[2]} />
                   </div>
@@ -847,8 +1009,12 @@ export default function Landing() {
                         <DollarSign size={17} />
                       </div>
                       <div>
-                        <div className="font-mono text-[7px] tracking-[.15em] text-slate-600">MENTOR EARNINGS</div>
-                        <div className="mt-0.5 text-sm font-black text-emerald-600">₹2,500 / HR</div>
+                        <div className="font-mono text-[7px] tracking-[.15em] text-slate-600">
+                          MENTOR EARNINGS
+                        </div>
+                        <div className="mt-0.5 text-sm font-black text-emerald-600">
+                          ₹2,500 / HR
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -860,14 +1026,20 @@ export default function Landing() {
                     <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
                       <BellRing size={12} />
                     </span>
-                    <span key={notifIndex} className="swap-in text-[10px] font-semibold leading-snug text-slate-700">
+                    <span
+                      key={notifIndex}
+                      className="swap-in text-[10px] font-semibold leading-snug text-slate-700"
+                    >
                       {notifications[notifIndex]}
                     </span>
                   </div>
                 </ZLayer>
 
                 {/* Orbit dot */}
-                <ZLayer z={-20} className="inset-0 flex items-center justify-center mobile-hide">
+                <ZLayer
+                  z={-20}
+                  className="inset-0 flex items-center justify-center mobile-hide"
+                >
                   <div className="orbit-dot anim h-3 w-3 rounded-full bg-indigo-500 shadow-[0_0_14px_rgba(99,102,241,.7)]" />
                 </ZLayer>
               </div>
@@ -876,506 +1048,8 @@ export default function Landing() {
         </div>
       </section>
 
-      {/* ===================== COMPANY MARQUEE ===================== */}
-      <MarqueeStrip />
-
-      {/* ===================== PERSONA (auto-switches) ===================== */}
-      <section
-        id="section-2"
-        ref={personaRef}
-        className="relative z-10 scroll-mt-20 px-5 py-24 sm:px-8 md:py-28 lg:px-12"
-      >
-        <div className="mx-auto max-w-[1400px]">
-          <Reveal>
-            <div className="mx-auto max-w-3xl text-center">
-              <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-4 py-2 font-mono text-[8px] tracking-[.25em] text-slate-600 shadow-sm">
-                <Users size={12} className="text-indigo-500" />
-                CHOOSE YOUR PATH
-              </div>
-
-              <h2 className="text-4xl font-black tracking-[-.06em] text-slate-900 sm:text-6xl">
-                ONE PLATFORM.
-                <span className="block bg-gradient-to-r from-indigo-600 to-emerald-600 bg-clip-text text-transparent">
-                  TWO POWERFUL ROLES.
-                </span>
-              </h2>
-
-              <p className="mt-6 text-base leading-7 text-slate-700">
-                Freshers get direct access to working professionals. MNC employees turn their
-                experience into meaningful mentorship and paid sessions.
-              </p>
-            </div>
-          </Reveal>
-
-          {/* Sliding toggle */}
-          <Reveal delay={80}>
-            <div className="relative mx-auto mt-10 grid w-full max-w-[460px] grid-cols-2 rounded-2xl border border-slate-200 bg-slate-100 p-1.5 shadow-sm">
-              <span
-                className="toggle-pill absolute bottom-1.5 left-1.5 top-1.5 w-[calc(50%-6px)] rounded-xl bg-white shadow-md"
-                style={{ transform: fresherMode ? "translateX(0)" : "translateX(100%)" }}
-                aria-hidden="true"
-              />
-              <button
-                onClick={() => setPersonaIdx(0)}
-                className={`relative z-10 flex items-center justify-center gap-2 rounded-xl px-3 py-3 text-xs font-bold transition-colors sm:px-5 sm:text-sm ${
-                  fresherMode ? "text-indigo-600" : "text-slate-600"
-                }`}
-              >
-                <GraduationCap size={16} />I am a Fresher
-              </button>
-              <button
-                onClick={() => setPersonaIdx(1)}
-                className={`relative z-10 flex items-center justify-center gap-2 rounded-xl px-3 py-3 text-xs font-bold transition-colors sm:px-5 sm:text-sm ${
-                  !fresherMode ? "text-emerald-600" : "text-slate-600"
-                }`}
-              >
-                <Award size={16} />I am an MNC Employee
-              </button>
-            </div>
-          </Reveal>
-
-          <Reveal delay={120} className="mt-12">
-            <div
-              className={`overflow-hidden rounded-[28px] border p-6 shadow-[0_24px_70px_rgba(15,23,42,.07)] transition-colors duration-500 sm:p-8 md:rounded-[32px] md:p-12 ${
-                fresherMode
-                  ? "border-indigo-100 bg-gradient-to-br from-indigo-50/80 via-white to-violet-50/60"
-                  : "border-emerald-100 bg-gradient-to-br from-emerald-50/80 via-white to-teal-50/60"
-              }`}
-            >
-              <div key={personaIdx} className="swap-in grid items-center gap-10 lg:grid-cols-[1fr_.8fr] lg:gap-12">
-                <div>
-                  <div
-                    className={`font-mono text-[8px] font-bold tracking-[.3em] ${
-                      fresherMode ? "text-indigo-500" : "text-emerald-600"
-                    }`}
-                  >
-                    {fresherMode ? "FRESHER CAREER ENGINE" : "MENTOR EARNING ENGINE"}
-                  </div>
-
-                  <h3 className="mt-5 text-3xl font-black tracking-[-.05em] text-slate-900 sm:text-5xl">
-                    {fresherMode
-                      ? "Go from target role to real MNC guidance."
-                      : "Turn your MNC experience into mentorship."}
-                  </h3>
-
-                  <p className="mt-6 max-w-xl text-base leading-7 text-slate-700">
-                    {fresherMode
-                      ? "Choose professionals who match your target role and company. Connect on video, ask questions, learn interview strategies, get feedback and stay connected for future opportunities."
-                      : "Register as a working professional, choose your availability and share your experience through focused 1:1 sessions, while earning from your expertise."}
-                  </p>
-
-                  <div className="mt-8 grid gap-3 sm:grid-cols-2">
-                    {(fresherMode
-                      ? [
-                          "Role & company matched mentors",
-                          "Interview & mock interview guidance",
-                          "Internship & job opportunity insights",
-                          "Referral & career guidance",
-                          "Ask questions & stay connected",
-                        ]
-                      : [
-                          "Register as a working MNC professional",
-                          "Choose your availability",
-                          "Share real industry experience",
-                          "Mentor freshers in your expertise",
-                          "Earn from 1:1 sessions",
-                        ]
-                    ).map((item) => (
-                      <div
-                        key={item}
-                        className="flex items-center gap-2 rounded-xl border border-white bg-white/80 px-4 py-3 text-sm font-medium text-slate-600 shadow-sm"
-                      >
-                        <CheckCircle2
-                          size={15}
-                          className={fresherMode ? "text-indigo-500" : "text-emerald-500"}
-                        />
-                        {item}
-                      </div>
-                    ))}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => (fresherMode ? openAuth() : navigate("/mentor/register"))}
-                    className={`btn mt-9 inline-flex items-center gap-3 rounded-xl px-6 py-3.5 text-sm font-bold text-white shadow-lg ${
-                      fresherMode ? "bg-indigo-600 shadow-indigo-200" : "bg-emerald-600 shadow-emerald-200"
-                    }`}
-                  >
-                    {fresherMode ? "Explore MNC Working Employees" : "Start Earning"}
-                    <ArrowRight size={16} />
-                  </button>
-                </div>
-
-                {/* 3D card that sways on its own */}
-                <div className="card-persp relative flex min-h-[300px] items-center justify-center">
-                  <div
-                    data-play={personaVisible ? "1" : "0"}
-                    className="card-sway anim relative w-full max-w-sm rounded-3xl border border-white bg-white p-6 shadow-[0_20px_55px_rgba(15,23,42,.1)]"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono text-[8px] tracking-[.2em] text-slate-600">
-                        {fresherMode ? "CAREER TELEMETRY" : "EARNING TELEMETRY"}
-                      </span>
-                      <span className={`h-2 w-2 rounded-full ${fresherMode ? "bg-indigo-500" : "bg-emerald-500"}`} />
-                    </div>
-
-                    <div className="mt-7 flex items-end gap-3">
-                      <div className={`text-5xl font-black ${fresherMode ? "text-indigo-600" : "text-emerald-600"}`}>
-                        {fresherMode ? "1:1" : "₹3K"}
-                      </div>
-                      <div className="pb-2 font-mono text-[8px] tracking-[.15em] text-slate-600">
-                        {fresherMode ? "VIDEO MENTORSHIP" : "MAX / SESSION HOUR"}
-                      </div>
-                    </div>
-
-                    <div className="mt-8 space-y-4">
-                      <TelemetryBar
-                        label={fresherMode ? "Role match" : "Profile strength"}
-                        value={fresherMode ? 92 : 96}
-                        emerald={!fresherMode}
-                      />
-                      <TelemetryBar
-                        label={fresherMode ? "Interview guidance" : "Availability"}
-                        value={fresherMode ? 90 : 72}
-                        emerald={!fresherMode}
-                      />
-                      <TelemetryBar
-                        label={fresherMode ? "Opportunity access" : "Session demand"}
-                        value={fresherMode ? 84 : 89}
-                        emerald={!fresherMode}
-                      />
-                    </div>
-
-                    <div className="mt-7 rounded-xl bg-slate-50 px-4 py-3 font-mono text-[8px] tracking-[.12em] text-slate-600">
-                      STATUS:{" "}
-                      <span className={fresherMode ? "text-indigo-600" : "text-emerald-600"}>
-                        {fresherMode ? "READY FOR INTERVIEW" : "ACCEPTING SESSIONS"}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </Reveal>
-        </div>
-      </section>
-
-      {/* ===================== FEATURES ===================== */}
-      <section
-        id="section-1"
-        ref={featuresRef}
-        data-play={featuresVisible ? "1" : "0"}
-        className="premium-feature-section relative z-10 scroll-mt-20 overflow-hidden border-y border-slate-800 px-5 py-24 sm:px-8 md:py-28 lg:px-12"
-      >
-        <div className="relative mx-auto max-w-[1450px]">
-          <Reveal>
-            <SectionHeading
-              eyebrow="THE PLATFORM"
-              number="01"
-              title="BUILT FOR"
-              gradient="REAL CONNECTION."
-              description="Not another course library. A live career network where freshers connect with working MNC professionals for role-specific guidance, interview preparation and opportunity insights."
-            />
-          </Reveal>
-
-          <div className="card-persp mt-14 grid gap-5 lg:grid-cols-3">
-            {features.map((feature, i) => {
-              const Icon = feature.icon;
-              const tone =
-                feature.accent === "emerald"
-                  ? { border: "border-emerald-400/25", chip: "bg-emerald-400/10 text-emerald-300" }
-                  : feature.accent === "violet"
-                    ? { border: "border-violet-400/20", chip: "bg-violet-400/10 text-violet-300" }
-                    : { border: "border-indigo-400/20", chip: "bg-indigo-400/10 text-indigo-300" };
-
-              return (
-                <Reveal key={feature.title} delay={i * 110}>
-                  <div
-                    className={`feature-card-premium card-sway anim group relative min-h-[380px] overflow-hidden rounded-[26px] border p-7 sm:p-8 ${tone.border}`}
-                    style={{ animationDelay: `${-i * 2.4}s` }}
-                  >
-                    <div className="relative">
-                      <div className="flex items-start justify-between">
-                        <div className={`flex h-14 w-14 items-center justify-center rounded-2xl ${tone.chip}`}>
-                          <Icon size={24} />
-                        </div>
-                        <span className="text-5xl font-black tracking-[-.08em] text-white/10">{feature.number}</span>
-                      </div>
-
-                      <div className="mt-16 font-mono text-[12px] font-bold tracking-[.22em] text-white/55 sm:mt-20 sm:text-[13px]">
-                        {feature.label}
-                      </div>
-
-                      <h3 className="mt-3 text-2xl font-black tracking-[-.04em] text-white">{feature.title}</h3>
-                      <p className="mt-4 text-sm leading-6 text-white/65">{feature.text}</p>
-
-                      <div className="mt-7 flex items-center gap-2 text-xs font-bold text-cyan-300">
-                        Learn more
-                        <ArrowRight size={14} />
-                      </div>
-                    </div>
-                  </div>
-                </Reveal>
-              );
-            })}
-          </div>
-        </div>
-      </section>
-
-      {/* ===================== MENTOR CAROUSEL (3D, auto) ===================== */}
-      <section
-        id="section-0"
-        ref={mentorSectionRef}
-        className="relative z-10 scroll-mt-20 overflow-hidden px-5 py-24 sm:px-8 md:py-28 lg:px-12"
-      >
-        <div className="mx-auto max-w-[1500px]">
-          <Reveal>
-            <SectionHeading
-              eyebrow="MENTOR NETWORK"
-              number="02"
-              title="CONNECT WITH"
-              gradient="MNC EMPLOYEES WHO WORK THERE."
-              description="Meet verified working professionals from leading MNC companies. Pick Employees based on your target company, role and expertise, then connect through 1:1 video sessions."
-            />
-          </Reveal>
-
-          <div
-            ref={mentorStageRef}
-            className="mentor-stage relative mx-auto mt-12 h-[520px] max-w-[1400px] select-none outline-none sm:h-[560px]"
-            tabIndex={0}
-            role="region"
-            aria-roledescription="carousel"
-            aria-label="Mentor carousel. Use left and right arrow keys."
-            onKeyDown={onMentorKey}
-            onPointerDown={onMentorDown}
-            onPointerMove={onMentorMove}
-            onPointerUp={endMentorDrag}
-            onPointerCancel={endMentorDrag}
-          >
-            <div className="mobile-hide pointer-events-none absolute left-1/2 top-1/2 h-[430px] w-[850px] rounded-[50%] border border-indigo-200/60 [transform:translate(-50%,-50%)_rotateX(67deg)]" />
-            <div className="mobile-hide pointer-events-none absolute left-1/2 top-1/2 h-[330px] w-[680px] rounded-[50%] border border-violet-200/50 [transform:translate(-50%,-50%)_rotateX(67deg)]" />
-
-            {mentors.map((mentor, index) => {
-              let offset = index - mentorIndex;
-              if (offset > mentors.length / 2) offset -= mentors.length;
-              if (offset < -mentors.length / 2) offset += mentors.length;
-
-              const abs = Math.abs(offset);
-              const spacing = isMobile ? 200 : 305;
-              const x = offset * spacing;
-              const z = abs === 0 ? 100 : abs === 1 ? -45 : -190;
-              const tilt = isMobile ? 24 : 34;
-              const rotateY = offset === 0 ? 0 : offset > 0 ? -tilt : tilt;
-              const scale = abs === 0 ? 1 : abs === 1 ? 0.82 : 0.64;
-              const opacity = isMobile
-                ? abs === 0 ? 1 : abs === 1 ? 0.55 : 0
-                : abs === 0 ? 1 : abs === 1 ? 0.8 : 0.3;
-              const active = abs === 0;
-              const hidden = abs > (isMobile ? 1 : 2);
-
-              return (
-                <div
-                  key={mentor.name}
-                  onClick={() => {
-                    if (dragMoved.current) return;
-                    setMentorIndex(index);
-                  }}
-                  className={`mentor-card absolute left-1/2 top-1/2 h-[400px] w-[290px] overflow-hidden rounded-[28px] border border-white/90 bg-white sm:w-[300px] ${
-                    hidden ? "pointer-events-none" : "cursor-pointer"
-                  }`}
-                  style={{
-                    transform: `translate(-50%, -50%) translateX(calc(${x}px + var(--drag, 0px))) translateZ(${z}px) rotateY(${rotateY}deg) scale(${scale})`,
-                    opacity,
-                    zIndex: 30 - abs,
-                    visibility: hidden ? "hidden" : "visible",
-                  }}
-                  aria-hidden={!active}
-                >
-                  <div className="relative h-[265px] overflow-hidden bg-slate-100">
-                    <img
-                      src={mentor.image}
-                      alt={`${mentor.name} - ${mentor.role} at ${mentor.company}`}
-                      width="300"
-                      height="265"
-                      draggable="false"
-                      loading="lazy"
-                      decoding="async"
-                      className="h-full w-full object-cover"
-                    />
-                    <div className={`absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t ${mentor.gradient} opacity-30`} />
-                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-transparent" />
-
-                    <div className="absolute left-4 top-4 rounded-full border border-white/70 bg-white/90 px-3 py-1.5 font-mono text-[7px] font-bold tracking-[.16em] text-slate-700">
-                      ✓ VERIFIED MENTOR
-                    </div>
-
-                    <div className="absolute bottom-5 left-5 right-5">
-                      <div className="text-2xl font-black tracking-tight text-white drop-shadow-lg">{mentor.name}</div>
-                      <div className="mt-1 text-xs font-semibold text-white/85">
-                        {mentor.role} • {mentor.company}
-                      </div>
-                      <div className="mt-1 text-[9px] text-white/70">{mentor.expertise}</div>
-                    </div>
-                  </div>
-
-                  <div className="p-5">
-                    <div className="flex items-center justify-between">
-                      <span className="flex items-center gap-1 text-sm font-bold text-amber-500">
-                        <Star size={13} fill="currentColor" />
-                        {mentor.rating}
-                      </span>
-                      <span className="font-mono text-[8px] font-bold text-slate-500">{mentor.sessions} SESSIONS</span>
-                    </div>
-
-                    <div className="mt-5 flex items-end justify-between gap-3">
-                      <div className="min-w-0">
-                        {mentor.earned ? (
-                          <>
-                            <div className="font-mono text-[7px] tracking-[.18em] text-slate-500">SESSION RATE</div>
-                            <div className="mt-1 text-2xl font-black text-emerald-600">{mentor.earned}</div>
-                          </>
-                        ) : (
-                          <div className="font-mono text-[8px] font-bold tracking-[.15em] text-emerald-600">
-                            ● AVAILABLE FOR 1:1
-                          </div>
-                        )}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          if (active) openAuth();
-                          else setMentorIndex(index);
-                        }}
-                        className="flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-indigo-50 px-3 text-xs font-bold text-indigo-600 transition hover:bg-indigo-600 hover:text-white active:scale-95"
-                        aria-label={active ? `Book ${mentor.name}` : `View ${mentor.name}`}
-                      >
-                        {active ? "Book" : "View"}
-                        <ArrowRight size={15} />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="mt-2 flex items-center justify-center gap-5">
-            <button
-              type="button"
-              onClick={prevMentor}
-              aria-label="Previous mentor"
-              className="flex h-11 w-11 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:border-indigo-300 hover:text-indigo-600 active:scale-95"
-            >
-              <ChevronLeft size={18} />
-            </button>
-
-            <div className="flex items-center gap-2">
-              {mentors.map((mentor, index) => (
-                <button
-                  key={mentor.name}
-                  type="button"
-                  onClick={() => setMentorIndex(index)}
-                  aria-label={`Show ${mentor.name}`}
-                  className={`h-2 rounded-full transition-all duration-300 ${
-                    mentorIndex === index ? "w-9 bg-indigo-600" : "w-2 bg-slate-300 hover:bg-slate-400"
-                  }`}
-                />
-              ))}
-            </div>
-
-            <button
-              type="button"
-              onClick={nextMentor}
-              aria-label="Next mentor"
-              className="flex h-11 w-11 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:border-indigo-300 hover:text-indigo-600 active:scale-95"
-            >
-              <ChevronRight size={18} />
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {/* ===================== HOW IT WORKS ===================== */}
-      <HowItWorks reduceMotion={reduceMotion} />
-
-      {/* Professionals anchor */}
-      <div id="section-4" className="relative z-10 h-0 scroll-mt-24" aria-hidden="true" />
-
-      {/* ===================== FINAL CTA ===================== */}
-      <section className="relative z-10 overflow-hidden px-5 py-28 sm:px-8 md:py-32 lg:px-12">
-        <div className="relative mx-auto max-w-5xl text-center">
-          <Reveal>
-            <div className="mx-auto mb-6 flex w-fit max-w-full items-center gap-2 rounded-full border border-indigo-200 bg-indigo-50 px-4 py-2 font-mono text-[8px] font-bold tracking-[.2em] text-indigo-600 sm:tracking-[.3em]">
-              <Sparkles size={12} className="shrink-0" />
-              YOUR NEXT MNC CONNECTION COULD CHANGE EVERYTHING
-            </div>
-          </Reveal>
-
-          <Reveal delay={80}>
-            <h2 className="text-5xl font-black leading-[.9] tracking-[-.065em] text-slate-900 sm:text-7xl lg:text-8xl">
-              DON'T JUST
-              <span className="block bg-gradient-to-r from-indigo-600 via-violet-600 to-emerald-600 bg-clip-text text-transparent">
-                PREPARE.
-              </span>
-              <span className="block">CONNECT WITH INDUSTRY.</span>
-            </h2>
-          </Reveal>
-
-          <Reveal delay={140}>
-            <p className="mx-auto mt-8 max-w-2xl text-lg leading-8 text-slate-700">
-              One relevant MNC Employee. One focused video session. Real guidance for the role and company you want.
-            </p>
-          </Reveal>
-
-          <Reveal delay={200}>
-            <div className="mt-10 flex flex-col justify-center gap-3 sm:flex-row">
-              <button
-                type="button"
-                onClick={openAuth}
-                className="btn group flex items-center justify-center gap-3 rounded-xl bg-indigo-600 px-8 py-4 text-sm font-bold text-white shadow-[0_16px_40px_rgba(79,70,229,.25)] hover:bg-indigo-700"
-              >
-                <GraduationCap size={18} />
-                Find an MNC Employee
-              </button>
-
-              <button
-                type="button"
-                onClick={() => navigate("/mentor/register")}
-                className="btn group flex items-center justify-center gap-3 rounded-xl border border-emerald-200 bg-white px-8 py-4 text-sm font-bold text-emerald-600 shadow-sm hover:shadow-lg"
-              >
-                <DollarSign size={18} />
-                Start Earning as an MNC Employee
-              </button>
-            </div>
-          </Reveal>
-        </div>
-      </section>
-
-      {/* ===================== FOOTER ===================== */}
-      <footer className="relative z-10 border-t border-slate-200 bg-slate-50 px-5 py-10 sm:px-8 lg:px-12">
-        <div className="mx-auto flex max-w-[1500px] flex-col gap-7 md:flex-row md:items-center md:justify-between">
-          <div>
-            <div className="text-sm font-black tracking-[.28em]">
-              MNC<span className="text-indigo-600">CONNECTS</span>
-            </div>
-            <div className="mt-2 font-mono text-[7px] tracking-[.3em] text-slate-600">
-              CONNECT • LEARN • EARN • GROW
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-6 text-xs font-medium text-slate-600">
-            <span>Mentors (Employees)</span>
-            <span>Freshers</span>
-            <span>Sessions</span>
-            <span>Privacy</span>
-            <span>© 2026 MNC CONNECTS</span>
-          </div>
-        </div>
-      </footer>
-
-      {/* ===================== VIDEO MODAL (video loads only when opened) ===================== */}
+      {/* VIDEO MODAL (video loads only when opened). Rendered outside the 3D
+          scene so position:fixed is never trapped by a transformed parent. */}
       {videoOpen && (
         <div
           className="modal-fade fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/75 p-4 sm:p-5"
@@ -1403,7 +1077,11 @@ export default function Landing() {
                 role={`Mentor • ${heroMentor.company} ${heroMentor.role}`}
                 mentor
               />
-              <VideoPerson image={CANDIDATE_IMAGE} name="Candidate" role="Final Year • Computer Science" />
+              <VideoPerson
+                image={CANDIDATE_IMAGE}
+                name="Candidate"
+                role="Final Year • Computer Science"
+              />
 
               <div className="absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-full border border-white/20 bg-white/15 px-4 py-2 text-xs font-bold text-white">
                 <span className="h-2 w-2 rounded-full bg-emerald-400" />
@@ -1413,76 +1091,665 @@ export default function Landing() {
           </div>
         </div>
       )}
-
-      {/* ===================== AUTH MODAL ===================== */}
-      {showAuthModal && (
-        <div
-          className="modal-fade fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/45 p-4"
-          style={{ overscrollBehavior: "contain" }}
-          role="dialog"
-          aria-modal="true"
-        >
-          <div
-            className="modal-pop relative flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-[28px] border border-white/80 bg-white shadow-[0_30px_80px_rgba(15,23,42,.22)]"
-            style={{ overscrollBehavior: "contain" }}
-          >
-            <button
-              onClick={() => setShowAuthModal(false)}
-              aria-label="Close authentication"
-              className="absolute right-4 top-4 z-20 flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white/95 text-slate-400 shadow-sm transition duration-200 hover:text-slate-900"
-            >
-              <X size={18} />
-            </button>
-
-            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-              <Auth closeModal={() => setShowAuthModal(false)} isModal={true} />
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
+    </>
   );
-}
+});
 
 /* ==========================================================
-   SMALL HELPERS
+   PERSONA (auto-switches)
    ========================================================== */
+const PersonaSection = memo(function PersonaSection({ openAuth, goRegister }) {
+  const reduceMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const personaRef = useRef(null);
+  const personaVisible = useInView(personaRef, { threshold: 0.2 });
+  const [personaIdx, setPersonaIdx] = useCycle(
+    2,
+    6500,
+    personaVisible && !reduceMotion,
+  );
 
-/* Fade/slide in once when scrolled into view */
-function Reveal({ children, delay = 0, className = "", as: Tag = "div" }) {
-  const ref = useRef(null);
-  const [shown, setShown] = useState(false);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    return observeOnce(el, () => setShown(true));
-  }, []);
+  const fresherMode = personaIdx === 0;
 
   return (
-    <Tag
-      ref={ref}
-      className={`reveal ${shown ? "in" : ""} ${className}`}
-      style={{ transitionDelay: shown ? `${delay}ms` : "0ms" }}
+    <section
+      id="section-2"
+      ref={personaRef}
+      className="relative z-10 scroll-mt-20 px-5 py-24 sm:px-8 md:py-28 lg:px-12"
     >
-      {children}
-    </Tag>
-  );
-}
+      <div className="mx-auto max-w-[1400px]">
+        <Reveal>
+          <div className="mx-auto max-w-3xl text-center">
+            <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-4 py-2 font-mono text-[8px] tracking-[.25em] text-slate-600 shadow-sm">
+              <Users size={12} className="text-indigo-500" />
+              CHOOSE YOUR PATH
+            </div>
 
-/* Static depth layer for the hero scene: only a fixed translateZ.
-   All movement is done by CSS keyframes on the parent, so there is
-   no JS running on mouse-move. */
-function ZLayer({ z = 0, className = "", children }) {
-  return (
-    <div
-      className={`zl pointer-events-none absolute ${className}`}
-      style={{ transform: `translateZ(${z}px)` }}
-    >
-      {children}
-    </div>
+            <h2 className="text-4xl font-black tracking-[-.06em] text-slate-900 sm:text-6xl">
+              ONE PLATFORM.
+              <span className="block bg-gradient-to-r from-indigo-600 to-emerald-600 bg-clip-text text-transparent">
+                TWO POWERFUL ROLES.
+              </span>
+            </h2>
+
+            <p className="mt-6 text-base leading-7 text-slate-700">
+              Freshers get direct access to working professionals. MNC employees
+              turn their experience into meaningful mentorship and paid
+              sessions.
+            </p>
+          </div>
+        </Reveal>
+
+        {/* Sliding toggle */}
+        <Reveal delay={80}>
+          <div className="relative mx-auto mt-10 grid w-full max-w-[460px] grid-cols-2 rounded-2xl border border-slate-200 bg-slate-100 p-1.5 shadow-sm">
+            <span
+              className="toggle-pill absolute bottom-1.5 left-1.5 top-1.5 w-[calc(50%-6px)] rounded-xl bg-white shadow-md"
+              style={{
+                transform: fresherMode ? "translateX(0)" : "translateX(100%)",
+              }}
+              aria-hidden="true"
+            />
+            <button
+              onClick={() => setPersonaIdx(0)}
+              className={`relative z-10 flex items-center justify-center gap-2 rounded-xl px-3 py-3 text-xs font-bold transition-colors sm:px-5 sm:text-sm ${
+                fresherMode ? "text-indigo-600" : "text-slate-600"
+              }`}
+            >
+              <GraduationCap size={16} />I am a Fresher
+            </button>
+            <button
+              onClick={() => setPersonaIdx(1)}
+              className={`relative z-10 flex items-center justify-center gap-2 rounded-xl px-3 py-3 text-xs font-bold transition-colors sm:px-5 sm:text-sm ${
+                !fresherMode ? "text-emerald-600" : "text-slate-600"
+              }`}
+            >
+              <Award size={16} />I am an MNC Employee
+            </button>
+          </div>
+        </Reveal>
+
+        <Reveal delay={120} className="mt-12">
+          <div
+            className={`overflow-hidden rounded-[28px] border p-6 shadow-[0_24px_70px_rgba(15,23,42,.07)] transition-colors duration-500 sm:p-8 md:rounded-[32px] md:p-12 ${
+              fresherMode
+                ? "border-indigo-100 bg-gradient-to-br from-indigo-50/80 via-white to-violet-50/60"
+                : "border-emerald-100 bg-gradient-to-br from-emerald-50/80 via-white to-teal-50/60"
+            }`}
+          >
+            <div
+              key={personaIdx}
+              className="swap-in grid items-center gap-10 lg:grid-cols-[1fr_.8fr] lg:gap-12"
+            >
+              <div>
+                <div
+                  className={`font-mono text-[8px] font-bold tracking-[.3em] ${
+                    fresherMode ? "text-indigo-500" : "text-emerald-600"
+                  }`}
+                >
+                  {fresherMode
+                    ? "FRESHER CAREER ENGINE"
+                    : "MENTOR EARNING ENGINE"}
+                </div>
+
+                <h3 className="mt-5 text-3xl font-black tracking-[-.05em] text-slate-900 sm:text-5xl">
+                  {fresherMode
+                    ? "Go from target role to real MNC guidance."
+                    : "Turn your MNC experience into mentorship."}
+                </h3>
+
+                <p className="mt-6 max-w-xl text-base leading-7 text-slate-700">
+                  {fresherMode
+                    ? "Choose professionals who match your target role and company. Connect on video, ask questions, learn interview strategies, get feedback and stay connected for future opportunities."
+                    : "Register as a working professional, choose your availability and share your experience through focused 1:1 sessions, while earning from your expertise."}
+                </p>
+
+                <div className="mt-8 grid gap-3 sm:grid-cols-2">
+                  {(fresherMode
+                    ? [
+                        "Role & company matched mentors",
+                        "Interview & mock interview guidance",
+                        "Internship & job opportunity insights",
+                        "Referral & career guidance",
+                        "Ask questions & stay connected",
+                      ]
+                    : [
+                        "Register as a working MNC professional",
+                        "Choose your availability",
+                        "Share real industry experience",
+                        "Mentor freshers in your expertise",
+                        "Earn from 1:1 sessions",
+                      ]
+                  ).map((item) => (
+                    <div
+                      key={item}
+                      className="flex items-center gap-2 rounded-xl border border-white bg-white/80 px-4 py-3 text-sm font-medium text-slate-600 shadow-sm"
+                    >
+                      <CheckCircle2
+                        size={15}
+                        className={
+                          fresherMode ? "text-indigo-500" : "text-emerald-500"
+                        }
+                      />
+                      {item}
+                    </div>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => (fresherMode ? openAuth() : goRegister())}
+                  className={`btn mt-9 inline-flex items-center gap-3 rounded-xl px-6 py-3.5 text-sm font-bold text-white shadow-lg ${
+                    fresherMode
+                      ? "bg-indigo-600 shadow-indigo-200"
+                      : "bg-emerald-600 shadow-emerald-200"
+                  }`}
+                >
+                  {fresherMode
+                    ? "Explore MNC Working Employees"
+                    : "Start Earning"}
+                  <ArrowRight size={16} />
+                </button>
+              </div>
+
+              {/* 3D card that sways on its own */}
+              <div className="card-persp relative flex min-h-[300px] items-center justify-center">
+                <div
+                  data-play={personaVisible ? "1" : "0"}
+                  className="card-sway anim relative w-full max-w-sm rounded-3xl border border-white bg-white p-6 shadow-[0_20px_55px_rgba(15,23,42,.1)]"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-[8px] tracking-[.2em] text-slate-600">
+                      {fresherMode ? "CAREER TELEMETRY" : "EARNING TELEMETRY"}
+                    </span>
+                    <span
+                      className={`h-2 w-2 rounded-full ${fresherMode ? "bg-indigo-500" : "bg-emerald-500"}`}
+                    />
+                  </div>
+
+                  <div className="mt-7 flex items-end gap-3">
+                    <div
+                      className={`text-5xl font-black ${fresherMode ? "text-indigo-600" : "text-emerald-600"}`}
+                    >
+                      {fresherMode ? "1:1" : "₹3K"}
+                    </div>
+                    <div className="pb-2 font-mono text-[8px] tracking-[.15em] text-slate-600">
+                      {fresherMode ? "VIDEO MENTORSHIP" : "MAX / SESSION HOUR"}
+                    </div>
+                  </div>
+
+                  <div className="mt-8 space-y-4">
+                    <TelemetryBar
+                      label={fresherMode ? "Role match" : "Profile strength"}
+                      value={fresherMode ? 92 : 96}
+                      emerald={!fresherMode}
+                    />
+                    <TelemetryBar
+                      label={
+                        fresherMode ? "Interview guidance" : "Availability"
+                      }
+                      value={fresherMode ? 90 : 72}
+                      emerald={!fresherMode}
+                    />
+                    <TelemetryBar
+                      label={
+                        fresherMode ? "Opportunity access" : "Session demand"
+                      }
+                      value={fresherMode ? 84 : 89}
+                      emerald={!fresherMode}
+                    />
+                  </div>
+
+                  <div className="mt-7 rounded-xl bg-slate-50 px-4 py-3 font-mono text-[8px] tracking-[.12em] text-slate-600">
+                    STATUS:{" "}
+                    <span
+                      className={
+                        fresherMode ? "text-indigo-600" : "text-emerald-600"
+                      }
+                    >
+                      {fresherMode
+                        ? "READY FOR INTERVIEW"
+                        : "ACCEPTING SESSIONS"}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </Reveal>
+      </div>
+    </section>
   );
-}
+});
+
+/* ==========================================================
+   FEATURES
+   ========================================================== */
+const FeaturesSection = memo(function FeaturesSection() {
+  const featuresRef = useRef(null);
+  const featuresVisible = useInView(featuresRef, { threshold: 0.1 });
+
+  return (
+    <section
+      id="section-1"
+      ref={featuresRef}
+      data-play={featuresVisible ? "1" : "0"}
+      className="premium-feature-section relative z-10 scroll-mt-20 overflow-hidden border-y border-slate-800 px-5 py-24 sm:px-8 md:py-28 lg:px-12"
+    >
+      <div className="relative mx-auto max-w-[1450px]">
+        <Reveal>
+          <SectionHeading
+            eyebrow="THE PLATFORM"
+            number="01"
+            title="BUILT FOR"
+            gradient="REAL CONNECTION."
+            description="Not another course library. A live career network where freshers connect with working MNC professionals for role-specific guidance, interview preparation and opportunity insights."
+          />
+        </Reveal>
+
+        <div className="card-persp mt-14 grid gap-5 lg:grid-cols-3">
+          {features.map((feature, i) => {
+            const Icon = feature.icon;
+            const tone =
+              feature.accent === "emerald"
+                ? {
+                    border: "border-emerald-400/25",
+                    chip: "bg-emerald-400/10 text-emerald-300",
+                  }
+                : feature.accent === "violet"
+                  ? {
+                      border: "border-violet-400/20",
+                      chip: "bg-violet-400/10 text-violet-300",
+                    }
+                  : {
+                      border: "border-indigo-400/20",
+                      chip: "bg-indigo-400/10 text-indigo-300",
+                    };
+
+            return (
+              <Reveal key={feature.title} delay={i * 110}>
+                <div
+                  className={`feature-card-premium card-sway anim group relative min-h-[380px] overflow-hidden rounded-[26px] border p-7 sm:p-8 ${tone.border}`}
+                  style={{ animationDelay: `${-i * 2.4}s` }}
+                >
+                  <div className="relative">
+                    <div className="flex items-start justify-between">
+                      <div
+                        className={`flex h-14 w-14 items-center justify-center rounded-2xl ${tone.chip}`}
+                      >
+                        <Icon size={24} />
+                      </div>
+                      <span className="text-5xl font-black tracking-[-.08em] text-white/10">
+                        {feature.number}
+                      </span>
+                    </div>
+
+                    <div className="mt-16 font-mono text-[12px] font-bold tracking-[.22em] text-white/55 sm:mt-20 sm:text-[13px]">
+                      {feature.label}
+                    </div>
+
+                    <h3 className="mt-3 text-2xl font-black tracking-[-.04em] text-white">
+                      {feature.title}
+                    </h3>
+                    <p className="mt-4 text-sm leading-6 text-white/65">
+                      {feature.text}
+                    </p>
+
+                    <div className="mt-7 flex items-center gap-2 text-xs font-bold text-cyan-300">
+                      Learn more
+                      <ArrowRight size={14} />
+                    </div>
+                  </div>
+                </div>
+              </Reveal>
+            );
+          })}
+        </div>
+      </div>
+    </section>
+  );
+});
+
+/* ==========================================================
+   MENTOR CAROUSEL (3D, auto)
+   ========================================================== */
+const MentorCarousel = memo(function MentorCarousel({ openAuth, paused }) {
+  const isMobile = useMediaQuery("(max-width: 768px)");
+  const reduceMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+
+  const sectionRef = useRef(null);
+  const stageRef = useRef(null);
+  const visible = useInView(sectionRef, { threshold: 0.15 });
+
+  const dragStartX = useRef(0);
+  const pointerId = useRef(null);
+  const pressed = useRef(false);
+  const captured = useRef(false);
+  const dragMoved = useRef(false);
+  const dragRaf = useRef(0);
+
+  const [mentorIndex, setMentorIndex, pauseMentor] = useCycle(
+    mentors.length,
+    isMobile ? 3600 : 3000,
+    visible && !paused && !reduceMotion,
+  );
+
+  const nextMentor = () => setMentorIndex((mentorIndex + 1) % mentors.length);
+  const prevMentor = () =>
+    setMentorIndex((mentorIndex - 1 + mentors.length) % mentors.length);
+
+  const setDrag = (px) => {
+    cancelAnimationFrame(dragRaf.current);
+    dragRaf.current = requestAnimationFrame(() => {
+      stageRef.current?.style.setProperty("--drag", `${px}px`);
+    });
+  };
+
+  useEffect(() => () => cancelAnimationFrame(dragRaf.current), []);
+
+  const onDown = (event) => {
+    pressed.current = true;
+    captured.current = false;
+    dragMoved.current = false;
+    pointerId.current = event.pointerId;
+    dragStartX.current = event.clientX;
+    pauseMentor(8000);
+  };
+
+  const onMove = (event) => {
+    if (!pressed.current) return;
+    const dx = event.clientX - dragStartX.current;
+
+    /* capture only after a real drag, otherwise the Book/View buttons
+       inside the cards never receive their click */
+    if (!captured.current && Math.abs(dx) > 6) {
+      captured.current = true;
+      dragMoved.current = true;
+      stageRef.current?.setAttribute("data-drag", "1");
+      stageRef.current?.setPointerCapture?.(pointerId.current);
+    }
+    if (captured.current) setDrag(Math.max(-160, Math.min(160, dx * 0.6)));
+  };
+
+  const onUp = (event) => {
+    if (!pressed.current) return;
+    pressed.current = false;
+    const dx = event.clientX - dragStartX.current;
+
+    if (captured.current) {
+      stageRef.current?.removeAttribute("data-drag");
+      try {
+        stageRef.current?.releasePointerCapture?.(pointerId.current);
+      } catch (e) {
+        /* already released */
+      }
+      setDrag(0);
+      if (Math.abs(dx) > 55) (dx < 0 ? nextMentor : prevMentor)();
+    }
+    captured.current = false;
+  };
+
+  const onKey = (event) => {
+    if (event.key === "ArrowRight") nextMentor();
+    if (event.key === "ArrowLeft") prevMentor();
+  };
+
+  return (
+    <section
+      id="section-0"
+      ref={sectionRef}
+      className="relative z-10 scroll-mt-20 overflow-hidden px-5 py-24 sm:px-8 md:py-28 lg:px-12"
+    >
+      <div className="mx-auto max-w-[1500px]">
+        <Reveal>
+          <SectionHeading
+            eyebrow="MENTOR NETWORK"
+            number="02"
+            title="CONNECT WITH"
+            gradient="MNC EMPLOYEES WHO WORK THERE."
+            description="Meet verified working professionals from leading MNC companies. Pick Employees based on your target company, role and expertise, then connect through 1:1 video sessions."
+          />
+        </Reveal>
+
+        <div
+          ref={stageRef}
+          className="mentor-stage relative mx-auto mt-12 h-[520px] max-w-[1400px] select-none outline-none sm:h-[560px]"
+          tabIndex={0}
+          role="region"
+          aria-roledescription="carousel"
+          aria-label="Mentor carousel. Use left and right arrow keys."
+          onKeyDown={onKey}
+          onPointerDown={onDown}
+          onPointerMove={onMove}
+          onPointerUp={onUp}
+          onPointerCancel={onUp}
+        >
+          <div className="mobile-hide pointer-events-none absolute left-1/2 top-1/2 h-[430px] w-[850px] rounded-[50%] border border-indigo-200/60 [transform:translate(-50%,-50%)_rotateX(67deg)]" />
+          <div className="mobile-hide pointer-events-none absolute left-1/2 top-1/2 h-[330px] w-[680px] rounded-[50%] border border-violet-200/50 [transform:translate(-50%,-50%)_rotateX(67deg)]" />
+
+          {mentors.map((mentor, index) => {
+            let offset = index - mentorIndex;
+            if (offset > mentors.length / 2) offset -= mentors.length;
+            if (offset < -mentors.length / 2) offset += mentors.length;
+
+            const abs = Math.abs(offset);
+            const spacing = isMobile ? 200 : 305;
+            const x = offset * spacing;
+            const z = abs === 0 ? 100 : abs === 1 ? -45 : -190;
+            const tilt = isMobile ? 24 : 34;
+            const rotateY = offset === 0 ? 0 : offset > 0 ? -tilt : tilt;
+            const scale = abs === 0 ? 1 : abs === 1 ? 0.82 : 0.64;
+            const opacity = isMobile
+              ? abs === 0
+                ? 1
+                : abs === 1
+                  ? 0.55
+                  : 0
+              : abs === 0
+                ? 1
+                : abs === 1
+                  ? 0.8
+                  : 0.3;
+            const active = abs === 0;
+            const hidden = abs > (isMobile ? 1 : 2);
+
+            return (
+              <div
+                key={mentor.name}
+                onClick={() => {
+                  if (dragMoved.current) return;
+                  setMentorIndex(index);
+                }}
+                className={`mentor-card absolute left-1/2 top-1/2 h-[400px] w-[290px] overflow-hidden rounded-[28px] border border-white/90 bg-white sm:w-[300px] ${
+                  hidden ? "pointer-events-none" : "cursor-pointer"
+                }`}
+                style={{
+                  transform: `translate(-50%, -50%) translateX(calc(${x}px + var(--drag, 0px))) translateZ(${z}px) rotateY(${rotateY}deg) scale(${scale})`,
+                  opacity,
+                  zIndex: 30 - abs,
+                  visibility: hidden ? "hidden" : "visible",
+                }}
+                aria-hidden={!active}
+              >
+                <div className="relative h-[265px] overflow-hidden bg-slate-100">
+                  <img
+                    src={mentor.image}
+                    alt={`${mentor.name} - ${mentor.role} at ${mentor.company}`}
+                    width="300"
+                    height="265"
+                    draggable="false"
+                    loading="lazy"
+                    decoding="async"
+                    className="h-full w-full object-cover"
+                  />
+                  <div
+                    className={`absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t ${mentor.gradient} opacity-30`}
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-transparent" />
+
+                  <div className="absolute left-4 top-4 rounded-full border border-white/70 bg-white/90 px-3 py-1.5 font-mono text-[7px] font-bold tracking-[.16em] text-slate-700">
+                    ✓ VERIFIED MENTOR
+                  </div>
+
+                  <div className="absolute bottom-5 left-5 right-5">
+                    <div className="text-2xl font-black tracking-tight text-white drop-shadow-lg">
+                      {mentor.name}
+                    </div>
+                    <div className="mt-1 text-xs font-semibold text-white/85">
+                      {mentor.role} • {mentor.company}
+                    </div>
+                    <div className="mt-1 text-[9px] text-white/70">
+                      {mentor.expertise}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-5">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1 text-sm font-bold text-amber-500">
+                      <Star size={13} fill="currentColor" />
+                      {mentor.rating}
+                    </span>
+                    <span className="font-mono text-[8px] font-bold text-slate-500">
+                      {mentor.sessions} SESSIONS
+                    </span>
+                  </div>
+
+                  <div className="mt-5 flex items-end justify-between gap-3">
+                    <div className="min-w-0">
+                      {mentor.earned ? (
+                        <>
+                          <div className="font-mono text-[7px] tracking-[.18em] text-slate-500">
+                            SESSION RATE
+                          </div>
+                          <div className="mt-1 text-2xl font-black text-emerald-600">
+                            {mentor.earned}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="font-mono text-[8px] font-bold tracking-[.15em] text-emerald-600">
+                          ● AVAILABLE FOR 1:1
+                        </div>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        if (active) openAuth();
+                        else setMentorIndex(index);
+                      }}
+                      className="flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-indigo-50 px-3 text-xs font-bold text-indigo-600 transition hover:bg-indigo-600 hover:text-white active:scale-95"
+                      aria-label={
+                        active ? `Book ${mentor.name}` : `View ${mentor.name}`
+                      }
+                    >
+                      {active ? "Book" : "View"}
+                      <ArrowRight size={15} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="mt-2 flex items-center justify-center gap-5">
+          <button
+            type="button"
+            onClick={prevMentor}
+            aria-label="Previous mentor"
+            className="flex h-11 w-11 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:border-indigo-300 hover:text-indigo-600 active:scale-95"
+          >
+            <ChevronLeft size={18} />
+          </button>
+
+          <div className="flex items-center gap-2">
+            {mentors.map((mentor, index) => (
+              <button
+                key={mentor.name}
+                type="button"
+                onClick={() => setMentorIndex(index)}
+                aria-label={`Show ${mentor.name}`}
+                className={`h-2 rounded-full transition-all duration-300 ${
+                  mentorIndex === index
+                    ? "w-9 bg-indigo-600"
+                    : "w-2 bg-slate-300 hover:bg-slate-400"
+                }`}
+              />
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={nextMentor}
+            aria-label="Next mentor"
+            className="flex h-11 w-11 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:border-indigo-300 hover:text-indigo-600 active:scale-95"
+          >
+            <ChevronRight size={18} />
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+});
+
+/* ==========================================================
+   FINAL CTA
+   ========================================================== */
+const FinalCta = memo(function FinalCta({ openAuth, goRegister }) {
+  return (
+    <section className="relative z-10 overflow-hidden px-5 py-28 sm:px-8 md:py-32 lg:px-12">
+      <div className="relative mx-auto max-w-5xl text-center">
+        <Reveal>
+          <div className="mx-auto mb-6 flex w-fit max-w-full items-center gap-2 rounded-full border border-indigo-200 bg-indigo-50 px-4 py-2 font-mono text-[8px] font-bold tracking-[.2em] text-indigo-600 sm:tracking-[.3em]">
+            <Sparkles size={12} className="shrink-0" />
+            YOUR NEXT MNC CONNECTION COULD CHANGE EVERYTHING
+          </div>
+        </Reveal>
+
+        <Reveal delay={80}>
+          <h2 className="text-5xl font-black leading-[.9] tracking-[-.065em] text-slate-900 sm:text-7xl lg:text-8xl">
+            DON'T JUST
+            <span className="block bg-gradient-to-r from-indigo-600 via-violet-600 to-emerald-600 bg-clip-text text-transparent">
+              PREPARE.
+            </span>
+            <span className="block">CONNECT WITH INDUSTRY.</span>
+          </h2>
+        </Reveal>
+
+        <Reveal delay={140}>
+          <p className="mx-auto mt-8 max-w-2xl text-lg leading-8 text-slate-700">
+            One relevant MNC Employee. One focused video session. Real guidance
+            for the role and company you want.
+          </p>
+        </Reveal>
+
+        <Reveal delay={200}>
+          <div className="mt-10 flex flex-col justify-center gap-3 sm:flex-row">
+            <button
+              type="button"
+              onClick={openAuth}
+              className="btn group flex items-center justify-center gap-3 rounded-xl bg-indigo-600 px-8 py-4 text-sm font-bold text-white shadow-[0_16px_40px_rgba(79,70,229,.25)] hover:bg-indigo-700"
+            >
+              <GraduationCap size={18} />
+              Find an MNC Employee
+            </button>
+
+            <button
+              type="button"
+              onClick={goRegister}
+              className="btn group flex items-center justify-center gap-3 rounded-xl border border-emerald-200 bg-white px-8 py-4 text-sm font-bold text-emerald-600 shadow-sm hover:shadow-lg"
+            >
+              <DollarSign size={18} />
+              Start Earning as an MNC Employee
+            </button>
+          </div>
+        </Reveal>
+      </div>
+    </section>
+  );
+});
 
 /* ==========================================================
    SECTIONS / COMPONENTS
@@ -1506,9 +1773,24 @@ function HudPanel() {
       className="mt-10 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_16px_45px_rgba(15,23,42,.06)]"
     >
       <div className="grid grid-cols-3">
-        <HudStat value={sessions.toLocaleString()} suffix="+" label="ACTIVE SESSIONS" icon={<Video size={13} />} />
-        <HudStat value={`₹${paid}`} suffix="L+" label="PAID TO EMPLOYEE" icon={<WalletCards size={13} />} />
-        <HudStat value={success} suffix="%" label="EMPLOYEE MATCHING" icon={<Target size={13} />} />
+        <HudStat
+          value={sessions.toLocaleString()}
+          suffix="+"
+          label="ACTIVE SESSIONS"
+          icon={<Video size={13} />}
+        />
+        <HudStat
+          value={`₹${paid}`}
+          suffix="L+"
+          label="PAID TO EMPLOYEE"
+          icon={<WalletCards size={13} />}
+        />
+        <HudStat
+          value={success}
+          suffix="%"
+          label="EMPLOYEE MATCHING"
+          icon={<Target size={13} />}
+        />
       </div>
 
       <div className="flex items-center justify-between border-t border-slate-100 px-5 py-3 font-mono text-[7px] tracking-[.22em] text-slate-600">
@@ -1540,7 +1822,7 @@ function HudStat({ value, suffix, label, icon }) {
 }
 
 /* Marquee only animates while visible */
-function MarqueeStrip() {
+const MarqueeStrip = memo(function MarqueeStrip() {
   const ref = useRef(null);
   const visible = useInView(ref, { threshold: 0.01 });
 
@@ -1554,7 +1836,9 @@ function MarqueeStrip() {
       </div>
 
       <div className="marquee-mask overflow-hidden">
-        <div className={`marquee-track flex w-max items-center ${visible ? "" : "is-paused"}`}>
+        <div
+          className={`marquee-track flex w-max items-center ${visible ? "" : "is-paused"}`}
+        >
           {[...companies, ...companies].map((company, index) => (
             <div
               key={`${company}-${index}`}
@@ -1568,10 +1852,11 @@ function MarqueeStrip() {
       </div>
     </section>
   );
-}
+});
 
 /* Steps: progress line fills on view, then the active step auto-highlights in turn */
-function HowItWorks({ reduceMotion }) {
+const HowItWorks = memo(function HowItWorks() {
+  const reduceMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const sectionRef = useRef(null);
   const lineRef = useRef(null);
   const [filled, setFilled] = useState(false);
@@ -1603,7 +1888,10 @@ function HowItWorks({ reduceMotion }) {
 
         <div ref={lineRef} className="relative mt-14 md:mt-16">
           {/* Progress line (desktop) */}
-          <div className="absolute left-0 right-0 top-[3.1rem] hidden h-px bg-slate-200 md:block" aria-hidden="true">
+          <div
+            className="absolute left-0 right-0 top-[3.1rem] hidden h-px bg-slate-200 md:block"
+            aria-hidden="true"
+          >
             <div
               className="step-line h-full origin-left bg-gradient-to-r from-indigo-500 via-violet-500 to-emerald-500"
               style={{ transform: filled ? "scaleX(1)" : "scaleX(0)" }}
@@ -1632,7 +1920,9 @@ function HowItWorks({ reduceMotion }) {
                     <h3 className="mt-8 font-mono text-sm font-bold tracking-[.3em] text-slate-900 md:mt-14">
                       {item.title}
                     </h3>
-                    <p className="mt-4 text-sm leading-6 text-slate-700">{item.text}</p>
+                    <p className="mt-4 text-sm leading-6 text-slate-700">
+                      {item.text}
+                    </p>
                   </div>
                 </Reveal>
               );
@@ -1642,7 +1932,7 @@ function HowItWorks({ reduceMotion }) {
       </div>
     </section>
   );
-}
+});
 
 /* Image tile; a real <video> is rendered only when videoSrc is given (modal) */
 function VideoPerson({ image, videoSrc, name, role, mentor = false }) {
@@ -1705,7 +1995,9 @@ function MentorFloatCard({ mentor }) {
           className="h-12 w-12 rounded-xl object-cover"
         />
         <div className="min-w-0">
-          <div className="truncate text-xs font-black text-slate-800">{mentor.name}</div>
+          <div className="truncate text-xs font-black text-slate-800">
+            {mentor.name}
+          </div>
           <div className="mt-0.5 text-[8px] text-slate-600">{mentor.role}</div>
           <div className="mt-1 inline-flex rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[7px] font-bold text-indigo-600">
             {mentor.company}
@@ -1731,7 +2023,9 @@ function TelemetryBar({ label, value, emerald = false }) {
     <div>
       <div className="mb-2 flex justify-between font-mono text-[7px] tracking-[.12em] text-slate-600">
         <span>{label}</span>
-        <span className={emerald ? "text-emerald-600" : "text-indigo-600"}>{value}%</span>
+        <span className={emerald ? "text-emerald-600" : "text-indigo-600"}>
+          {value}%
+        </span>
       </div>
 
       <div className="h-1.5 overflow-hidden rounded-full bg-slate-100">
@@ -1753,9 +2047,13 @@ function SectionHeading({ eyebrow, number, title, gradient, description }) {
     <div className="grid gap-8 lg:grid-cols-[1fr_.9fr] lg:items-end">
       <div>
         <div className="mb-4 flex items-center gap-3">
-          <span className="font-mono text-[9px] font-bold tracking-[.3em] text-indigo-500">{number}</span>
+          <span className="font-mono text-[9px] font-bold tracking-[.3em] text-indigo-500">
+            {number}
+          </span>
           <span className="h-px w-14 bg-indigo-200" />
-          <span className="font-mono text-[8px] tracking-[.28em] text-slate-600">{eyebrow}</span>
+          <span className="font-mono text-[8px] tracking-[.28em] text-slate-600">
+            {eyebrow}
+          </span>
         </div>
 
         <h2 className="text-4xl font-black leading-[.92] tracking-[-.06em] text-slate-900 sm:text-6xl lg:text-7xl">
@@ -1766,7 +2064,9 @@ function SectionHeading({ eyebrow, number, title, gradient, description }) {
         </h2>
       </div>
 
-      <p className="max-w-xl text-base leading-7 text-slate-700 lg:justify-self-end lg:text-lg">{description}</p>
+      <p className="max-w-xl text-base leading-7 text-slate-700 lg:justify-self-end lg:text-lg">
+        {description}
+      </p>
     </div>
   );
 }
